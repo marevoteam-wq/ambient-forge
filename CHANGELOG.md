@@ -1,6 +1,17 @@
 # Changelog
 
-All notable changes to Ambient Forge are documented in this file.
+## Owlbear Bard — Unreleased
+
+- Added a local Miniflare R2 music library with batch uploads, drag and drop, progress, folders and scene reuse.
+- Added owner and listener access, upload checks, quotas, deduplication and HTTP byte ranges.
+- Added source detection and a message for unsupported Suno links.
+
+- Separated the package, Worker, broadcast channels and browser storage from Ambient Forge.
+- Kept version 1 library imports, including .aforge and Djinni conversion, and switched new backups to .obard.
+- Removed upstream analytics and account settings. Isolated preview edits from saved data.
+- Updated Vite to 6.4.6 and added regression tests for playback, storage and imports.
+
+## Ambient Forge history (Marevo)
 
 ## 0.1.10 - 2026-10-12
 

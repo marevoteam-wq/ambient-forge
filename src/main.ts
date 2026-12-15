@@ -3,12 +3,15 @@ import { Picker } from "emoji-picker-element";
 import emojiDataUrl from "emoji-picker-element-data/en/emojibase/data.json?url";
 import "./style.css";
 import {
-  CHANNEL, LOCAL_CHANNEL, LIBRARY_LIMITS, Folder, Library, LocalMessage, PlaybackState,
+  CHANNEL, LOCAL_CHANNEL, MASTER_KEY, LIBRARY_LIMITS, Folder, Library, LocalMessage, PlaybackState,
+  detectSource, uploadedSource, validLibrary,
   Scene, SourceKind, SyncMessage, Track, emptyState, normalizeAudioUrl, starterLibrary, validLocalMessage, validScene, validSourceUrl, validSyncMessage, youtubeId,
 } from "./model";
 import { parseImportedLibrary } from "./importer";
 import { loadLibrary, saveLibrary } from "./storage";
+import { openMusic } from "./music";
 
+const isPreview = new URLSearchParams(location.search).has("preview");
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let role: "GM" | "PLAYER" = "PLAYER";
 let library: Library = starterLibrary();
@@ -23,7 +26,7 @@ let masterRevision = Date.now() * 1000;
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 
 try {
-  const stored = JSON.parse(localStorage.getItem("ambient-forge-master") || "null") as typeof master | null;
+  const stored = JSON.parse(localStorage.getItem(MASTER_KEY) || "null") as typeof master | null;
   if (stored && typeof stored.volume === "number" && stored.volume >= 0 && stored.volume <= 100 && typeof stored.muted === "boolean") master = stored;
 } catch { /* ignored */ }
 
@@ -42,7 +45,7 @@ function wireEmojiPickers(root: ParentNode = document) {
   root.querySelectorAll<HTMLElement>("[data-emoji-panel]").forEach(panel => {
     const input = byId<HTMLInputElement>(panel.dataset.emojiPanel!);
     const picker = new Picker({ dataSource: emojiDataUrl, locale: "en" });
-    picker.className = "ambient-emoji-picker dark";
+    picker.className = "bard-emoji-picker dark";
     picker.addEventListener("emoji-click", event => {
       if (!event.detail.unicode) return;
       input.value = event.detail.unicode;
@@ -73,17 +76,21 @@ function toast(message: string, error = false) {
   const node = document.createElement("div");
   node.className = `toast${error ? " error" : ""}`;
   node.textContent = message;
-  document.body.append(node);
+  (document.querySelector("dialog[open]") ?? document.body).append(node);
   setTimeout(() => node.remove(), 2600);
 }
 
 async function persist() {
-  await saveLibrary(library);
+  if (!isPreview) await saveLibrary(library);
   render();
 }
 
 async function publish(next: PlaybackState) {
   if (role !== "GM") return;
+  if (next.active.some(item => item.scene.tracks.some(track => detectSource(track.url) === "Suno"))) {
+    return toast(sunoMessage, true);
+  }
+  if (isPreview) return toast("Playback requires an Owlbear Rodeo room.");
   const state = { ...next, version: 1 as const, revision: playback.revision + 1, updatedAt: Date.now() };
   const message = { type: "STATE", state } satisfies SyncMessage;
   if (!validSyncMessage(message)) {
@@ -96,6 +103,7 @@ async function publish(next: PlaybackState) {
 }
 
 async function sendLocal(message: LocalMessage) {
+  if (isPreview) return;
   if (!validLocalMessage(message)) {
     toast("This scene is too large to preview. Shorten its source URLs or remove a track.", true);
     return;
@@ -169,12 +177,13 @@ function queueMasterSync() {
 
 function setMaster(volume: number, muted = master.muted) {
   master = { volume: Math.max(0, Math.min(100, volume)), muted };
-  localStorage.setItem("ambient-forge-master", JSON.stringify(master));
+  if (!isPreview) localStorage.setItem(MASTER_KEY, JSON.stringify(master));
   updateMasterControls();
-  queueMasterSync();
+  if (!isPreview) queueMasterSync();
 }
 
 async function enableAudio() {
+  if (isPreview) return toast("Audio requires an Owlbear Rodeo room.");
   audioEnabled = true;
   await sendLocal({ type: "UNLOCK" });
   render();
@@ -219,8 +228,9 @@ function render() {
   app.innerHTML = `
     <div class="shell">
       <header class="topbar">
-        <div class="brand"><img src="/icon.svg"><div><strong>Ambient Forge</strong><span>${isGm ? "Game Master panel" : "Player audio"}</span></div></div>
+        <div class="brand"><img src="/icon.svg" alt=""><div><strong>Owlbear Bard</strong><span>${isPreview ? "Preview · Scenes are temporary" : isGm ? "Game Master panel" : "Player audio"}</span></div></div>
         <div class="transport">
+          <button class="secondary music-open" id="music">♫ Music</button>
           ${isGm ? `<button class="icon-btn" id="pause" title="Pause / resume all" ${playback.active.length ? "" : "disabled"}>${playback.status === "paused" ? "▶" : pauseIcon}</button><button class="icon-btn danger" id="stop-all" title="Stop all" ${playback.active.length ? "" : "disabled"}><span class="stop-icon"></span></button>` : ""}
           <button class="unlock ${audioEnabled ? "ok" : ""}" id="unlock">${audioEnabled ? "✓ Audio enabled" : "▶ Enable audio"}</button>
         </div>
@@ -235,7 +245,7 @@ function render() {
         <aside class="folders">
           <div class="section-title"><button id="toggle-folders" class="folders-toggle" title="${foldersCollapsed ? "Expand folders" : "Collapse folders"}">${chevronIcon(foldersCollapsed)}</button><span>Folders</span><button id="add-folder" title="New folder">${plusIcon}</button></div>
           <div class="folder-list">${library.folders.map(folder => `<button class="folder ${folder.id === selectedFolder ? "active" : ""}" data-folder="${folder.id}" title="${esc(folder.name)}"><span class="folder-symbol ${folder.icon ? "has-emoji" : ""}">${folder.icon ? `<b>${esc(folder.icon)}</b>` : ""}<i style="background:${esc(folder.color)}"></i></span><span>${esc(folder.name)}</span><em>${library.scenes.filter(s => s.folderId === folder.id).length}</em></button>`).join("")}</div>
-          <div class="library-actions"><button id="import" title="Import Ambient Forge, JSON, or Djinni library">${importIcon}<span>Import</span></button><button id="export">${exportIcon}<span>Export</span></button><button id="delete-all-scenes" class="delete-all-scenes">Delete all folders &amp; scenes</button><input id="import-file" type="file" accept=".aforge,.json,.djinni,.txt,application/json,text/plain" hidden></div>
+          <div class="library-actions"><button id="import" title="Import an Owlbear Bard, Ambient Forge, JSON or Djinni library">${importIcon}<span>Import</span></button><button id="export">${exportIcon}<span>Export</span></button><button id="delete-all-scenes" class="delete-all-scenes">Delete all folders &amp; scenes</button><input id="import-file" type="file" accept=".obard,.aforge,.json,.djinni,.txt,application/json,text/plain" hidden></div>
         </aside>
         <section class="scenes">
           <div class="scene-heading"><div><span>Scenes</span><h2>${esc(currentFolder?.name || "No folder")}</h2></div><div class="heading-actions"><button id="edit-folder" class="secondary" ${currentFolder ? "" : "disabled"}>Folder settings</button><button id="add-scene" class="primary" ${currentFolder ? "" : "disabled"}>${plusIcon}<span>New scene</span></button></div></div>
@@ -252,7 +262,11 @@ function render() {
 }
 
 function playerView() {
-  return `<main class="player-view"><div class="player-orb ${playback.status}"><span>♫</span></div><h2>${playback.active.length ? `${playback.active.length} active scene${playback.active.length === 1 ? "" : "s"}` : "Waiting for audio"}</h2><p>${playback.scope === "LOCAL" ? "The GM selected local mode, so audio will be shared another way." : "Keep the extension open. This volume control affects only your browser."}</p></main>`;
+  const uploaded = playback.active.some(item => item.scene.tracks.some(track => uploadedSource(track.url)));
+  const help = playback.scope === "LOCAL" ? "Only game masters can hear this mix."
+    : uploaded ? "For uploaded tracks, connect with your listener code in Music, then enable audio."
+    : "This volume control affects only your browser.";
+  return `<main class="player-view"><div class="player-orb ${playback.status}"><span>♫</span></div><h2>${playback.active.length ? `${playback.active.length} active scene${playback.active.length === 1 ? "" : "s"}` : "Waiting for audio"}</h2><p>${help}</p></main>`;
 }
 
 function sceneCard(scene: Scene) {
@@ -268,6 +282,7 @@ function sceneCard(scene: Scene) {
 }
 
 function wireCommon() {
+  byId("music").onclick = () => musicLibrary("New scene", track => openSceneDialog(undefined, track));
   byId<HTMLButtonElement>("unlock").onclick = () => void enableAudio();
   byId<HTMLButtonElement>("mute").onclick = () => setMaster(master.volume, !master.muted);
   byId<HTMLInputElement>("master-volume").oninput = event => {
@@ -315,7 +330,7 @@ function wireGm() {
       if (!scene) return;
       const updatedScene = { ...scene, volume };
       library = { ...library, scenes: library.scenes.map(item => item.id === sceneId ? updatedScene : item) };
-      await saveLibrary(library);
+      if (!isPreview) await saveLibrary(library);
       if (isActive(sceneId)) {
         await publish({ ...playback, active: playback.active.map(item => item.scene.id === sceneId ? { ...item, scene: updatedScene } : item) });
       } else if (previewSceneId === sceneId) {
@@ -380,7 +395,19 @@ function newTrack(): Track {
   return { id: crypto.randomUUID(), name: "New track", url: "", kind: "auto", volume: 100, muted: false, loop: true, delayMin: 0, delayMax: 0 };
 }
 
-function openSceneDialog(existing?: Scene) {
+const sunoMessage = "Suno links cannot play here. If you have permission, download the audio in Suno and upload it via Music.";
+
+function musicLibrary(action: string, pick: (track: Track) => void, draft?: Scene) {
+  openMusic({
+    action, manager: role === "GM",
+    pick: (url, name) => pick({ ...newTrack(), name, url, kind: "audio" }),
+    inUse: url => [...library.scenes, ...playback.active.map(item => item.scene), ...(draft ? [draft] : [])]
+      .some(scene => scene.tracks.some(track => track.url === url)),
+    authorized: () => { if (audioEnabled) void sendLocal({ type: "UNLOCK" }); },
+  });
+}
+
+function openSceneDialog(existing?: Scene, initial?: Track) {
   if (!existing && library.scenes.length >= LIBRARY_LIMITS.scenes) {
     toast(`A library can contain up to ${LIBRARY_LIMITS.scenes} scenes.`, true);
     return;
@@ -388,13 +415,14 @@ function openSceneDialog(existing?: Scene) {
   let draft: Scene = existing ? structuredClone(existing) : {
     id: crypto.randomUUID(), folderId: selectedFolder, name: "New scene", icon: "♫", color: library.folders.find(f => f.id === selectedFolder)?.color || "#8b6ff7", volume: 80, fadeIn: 0, fadeOut: 3, tracks: [newTrack()],
   };
+  if (initial) { draft.name = initial.name.slice(0, 50); draft.tracks = [initial]; }
   for (const track of draft.tracks) track.url = normalizeAudioUrl(track.url);
   const dialog = dialogShell(existing ? "Edit scene" : "New sound scene", `<div id="scene-editor"></div>`, true);
   const draw = () => {
     byId<HTMLDivElement>("scene-editor").innerHTML = `
       <div class="scene-fields">${emojiField("scene-icon", draft.icon, "Icon")}<label>Name<input id="scene-name" maxlength="50" value="${esc(draft.name)}"></label><label>Color<input id="scene-color" type="color" value="${draft.color}"></label></div>
       <div class="settings-row"><label>Volume <b id="scene-volume-value">${draft.volume}%</b><input id="scene-volume-input" type="range" min="0" max="100" value="${draft.volume}" style="--range-value:${draft.volume}%"></label><label>Fade in, sec.${numberInput(`id="fade-in" min="0" max="30" step="0.5" value="${draft.fadeIn}"`, "Fade in")}</label><label>Fade out, sec.${numberInput(`id="fade-out" min="0" max="30" step="0.5" value="${draft.fadeOut}"`, "Fade out")}</label></div>
-      <div class="tracks-title"><div><strong>Tracks</strong><span>MP3, OGG, WAV, Dropbox, or YouTube</span></div><button type="button" id="add-track" class="secondary">${plusIcon}<span>Add track</span></button></div>
+      <div class="tracks-title"><div><strong>Tracks</strong><span>Audio, Dropbox or YouTube</span></div><button type="button" id="choose-music" class="secondary">♫ Music</button><button type="button" id="add-track" class="secondary">${plusIcon}<span>Add track</span></button></div>
       <div class="track-list">${draft.tracks.map((track, index) => trackRow(track, index)).join("")}</div>
       <div class="dialog-actions"><span></span><button value="cancel" class="secondary">Cancel</button><button type="button" id="save-scene" class="primary">Save scene</button></div>`;
     wireDraft();
@@ -429,6 +457,30 @@ function openSceneDialog(existing?: Scene) {
       toast("Dropbox link prepared for playback");
     };
     document.querySelectorAll<HTMLInputElement>("[data-field=url]").forEach(input => {
+      const hint = document.createElement("small");
+      hint.className = "source-hint";
+      input.after(hint);
+      const detect = () => {
+        const value = input.value.trim();
+        const type = detectSource(value);
+        hint.textContent = !value ? "" : type === "Suno" ? sunoMessage : type;
+        hint.classList.toggle("failed", type === "Suno" || type === "Invalid URL");
+        if (uploadedSource(value)) {
+          const kind = input.closest(".track-main")!.querySelector<HTMLSelectElement>("select")!;
+          kind.value = "audio";
+          kind.disabled = true;
+          input.readOnly = true;
+          input.hidden = true;
+          const replace = document.createElement("button");
+          replace.type = "button";
+          replace.className = "secondary";
+          replace.textContent = "Replace";
+          replace.onclick = () => chooseMusic(Number(input.closest<HTMLElement>("[data-track-row]")!.dataset.trackRow));
+          hint.append(" ", replace);
+        }
+      };
+      detect();
+      input.addEventListener("input", detect);
       input.addEventListener("change", () => normalizeUrlInput(input));
       input.addEventListener("paste", () => window.setTimeout(() => normalizeUrlInput(input), 0));
     });
@@ -437,6 +489,17 @@ function openSceneDialog(existing?: Scene) {
       input.style.setProperty("--range-value", `${input.value}%`);
       byId("scene-volume-value").textContent = `${input.value}%`;
     };
+    function chooseMusic(target?: number) {
+      syncDraft();
+      const index = target ?? draft.tracks.findIndex(track => !track.url || detectSource(track.url) === "Suno");
+      if (index < 0 && draft.tracks.length >= LIBRARY_LIMITS.tracksPerScene) return toast("Track limit reached.", true);
+      musicLibrary("Use track", track => {
+        if (index < 0) draft.tracks.push(track);
+        else Object.assign(draft.tracks[index], { name: track.name, url: track.url, kind: track.kind });
+        draw();
+      }, draft);
+    }
+    byId("choose-music").onclick = () => chooseMusic();
     byId<HTMLButtonElement>("add-track").onclick = () => {
       syncDraft();
       if (draft.tracks.length >= LIBRARY_LIMITS.tracksPerScene) {
@@ -458,9 +521,12 @@ function openSceneDialog(existing?: Scene) {
         track.url = normalized;
       }
       if (draft.tracks.some(track => !validSourceUrl(track.url))) return toast("Use a valid HTTP or HTTPS audio URL", true);
-      if (draft.tracks.some(track => track.kind === "youtube" && !youtubeId(track.url))) return toast("Use a valid YouTube URL", true);
+      if (draft.tracks.some(track => detectSource(track.url) === "Suno")) return toast(sunoMessage, true);
+      if (draft.tracks.some(track => (track.kind === "youtube" || detectSource(track.url) === "YouTube") && !youtubeId(track.url))) return toast("Use a valid YouTube URL", true);
       if (!validScene(draft)) return toast("Check the scene fields and track settings", true);
-      library = existing ? { ...library, scenes: library.scenes.map(scene => scene.id === existing.id ? draft : scene) } : { ...library, scenes: [...library.scenes, draft] };
+      const next = existing ? { ...library, scenes: library.scenes.map(scene => scene.id === existing.id ? draft : scene) } : { ...library, scenes: [...library.scenes, draft] };
+      if (!validLibrary(next)) return toast("Check the library size and total track count.", true);
+      library = next;
       dialog.close(); await persist();
       if (isActive(draft.id)) await publish({ ...playback, active: playback.active.map(item => item.scene.id === draft.id ? { ...item, scene: draft } : item) });
       if (normalizedDropboxLinks > 0) toast("Dropbox link prepared for playback");
@@ -519,7 +585,7 @@ function openDeleteAllDialog() {
 function exportLibrary() {
   const blob = new Blob([JSON.stringify(library, null, 2)], { type: "application/json" });
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob); link.download = `ambient-forge-${new Date().toISOString().slice(0, 10)}.aforge`;
+  link.href = URL.createObjectURL(blob); link.download = `owlbear-bard-${new Date().toISOString().slice(0, 10)}.obard`;
   link.click(); URL.revokeObjectURL(link.href); toast("Backup saved");
 }
 
@@ -536,15 +602,11 @@ async function importLibrary(file?: File) {
     await persist();
     const trackCount = library.scenes.reduce((total, scene) => total + scene.tracks.length, 0);
     toast(`Imported ${parsed.format}: ${library.folders.length} folders, ${library.scenes.length} scenes, ${trackCount} tracks`);
-  } catch { toast("Could not import this file. Use an Ambient Forge or Djinni library.", true); }
+  } catch { toast("Could not import this file. Use an Owlbear Bard, Ambient Forge or Djinni library.", true); }
 }
 
 async function startOwlbear() {
   [role, library] = await Promise.all([OBR.player.getRole(), loadLibrary()]);
-  if (library.folders.some(folder => folder.name === "Мои сцены")) {
-    library = { ...library, folders: library.folders.map(folder => folder.name === "Мои сцены" ? { ...folder, name: "My scenes" } : folder) };
-    await saveLibrary(library);
-  }
   selectedFolder = library.folders[0]?.id || "";
   OBR.broadcast.onMessage(CHANNEL, ({ data }) => {
     if (!validSyncMessage(data)) return;
@@ -556,7 +618,7 @@ async function startOwlbear() {
   void OBR.broadcast.sendMessage(CHANNEL, { type: "REQUEST_STATE" } satisfies SyncMessage, { destination: "ALL" });
 }
 
-if (new URLSearchParams(location.search).has("preview")) {
+if (isPreview) {
   role = "GM";
   const folderId = library.folders[0].id;
   library.scenes = [

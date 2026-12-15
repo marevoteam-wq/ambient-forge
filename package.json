@@ -1,21 +1,22 @@
 {
-  "name": "owlbear-ambient-forge",
+  "name": "owlbear-bard",
   "private": true,
   "version": "0.1.10",
-  "description": "Synchronized sound scene mixer for Owlbear Rodeo",
+  "description": "Owlbear Bard — synchronized sound scenes for Owlbear Rodeo",
   "author": "Marevo",
   "license": "MIT",
-  "homepage": "https://ambient-forge.marevo.workers.dev/about",
+  "homepage": "https://github.com/AgrinGIT/Owlbear-Bard",
   "repository": {
     "type": "git",
-    "url": "https://github.com/marevoteam-wq/ambient-forge.git"
+    "url": "https://github.com/AgrinGIT/Owlbear-Bard.git"
   },
   "bugs": {
-    "url": "https://github.com/marevoteam-wq/ambient-forge/issues"
+    "url": "https://github.com/AgrinGIT/Owlbear-Bard/issues"
   },
   "type": "module",
   "scripts": {
     "dev": "vite --configLoader runner",
+    "dev:r2": "npm run build && node local-r2.mjs",
     "build": "tsc && vite build --configLoader runner",
     "preview": "vite preview",
     "test": "vitest run",
@@ -27,8 +28,9 @@
     "emoji-picker-element-data": "^1.8.0"
   },
   "devDependencies": {
+    "miniflare": "5.20261210.0",
     "typescript": "^5.7.2",
-    "vite": "^6.0.5",
+    "vite": "^6.4.6",
     "vitest": "^5.0.4"
   }
 }
